@@ -13,6 +13,9 @@
   "SupportedOS": ["windows", "linux", "darwin"],
   "Features": [
     {
+      "Name": "querySelection"
+    },
+    {
       "Name": "mru",
       "Params": {
         "HashBy": "identityKey"

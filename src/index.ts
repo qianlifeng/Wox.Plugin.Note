@@ -1,5 +1,6 @@
 import type { Context, Plugin, PluginToolHandler, Result } from "@wox-launcher/wox-plugin"
-import { join } from "node:path"
+import { isAbsolute, join } from "node:path"
+import { stat } from "node:fs/promises"
 import { pathToFileURL } from "node:url"
 import { draft, noteLink, Store } from "./storage"
 import { importLookup, importNote } from "./import"
@@ -41,6 +42,15 @@ async function register(
   })
   if (result.Error) throw Error(result.Error.Message)
 }
+// Persist before opening the editor so closing it without edits keeps the capture.
+async function saveCapture(ctx: Context, name: string, text: string, path: string) {
+  const document = await fromInput(name === text ? "" : name, text, path, attachments)
+  if (empty(document)) return
+  const entry = draft()
+  await store.save(ctx, entry, document, "")
+  await windows.open(ctx, entry)
+}
+
 function newRow(): Result {
   return {
     Id: "notes:new",
@@ -109,6 +119,13 @@ export const plugin: Plugin = {
     if (!folder.Success) throw Error(folder.ErrMsg)
     attachments = store.attachments = join(folder.Path, "attachments")
     windows = new NoteWindows(store, attachments)
+    if (store.api.RegisterResultAction) {
+      const registration = await store.api.RegisterResultAction(ctx, {
+        Action: { Id: "save_to_notes", Name: i18n("action_save"), Icon: icon, Matcher: { Types: ["text", "image", "file", "directory"] } },
+        Handler: (c, { Payload }) => saveCapture(c, Payload.Title || "", Payload.Text || Payload.URL || "", Payload.Path || "")
+      })
+      if (!registration.Success) throw Error(registration.ErrMsg || "Unable to register Save to Notes")
+    }
     await store.api.OnSettingChanged(ctx, (c, key) => {
       store.invalidate(key)
       return windows.settingsChanged(c, key)
@@ -189,6 +206,30 @@ export const plugin: Plugin = {
     )
   },
   query: async (ctx, q) => {
+    if (q.Type === "selection") {
+      // Older hosts supply their own Notes selection row.
+      if (!store.api.RegisterResultAction) return { Results: [] }
+      let text = "",
+        path = ""
+      if (q.Selection.Type === "text") {
+        text = q.Selection.Text
+        const candidate = text.trim()
+        if (!candidate) return { Results: [] }
+        if (
+          isAbsolute(candidate) &&
+          (await stat(candidate).then(
+            () => true,
+            () => false
+          ))
+        ) {
+          path = candidate
+          text = ""
+        }
+      } else if (q.Selection.Type === "file" && q.Selection.FilePaths.length === 1) {
+        path = q.Selection.FilePaths[0]
+      } else return { Results: [] }
+      return { Results: [{ Title: i18n("action_save"), Icon: icon, Actions: [{ Name: i18n("action_save"), Action: c => saveCapture(c, "", text, path) }] }] }
+    }
     if (q.Command === "new") return { Results: [newRow()] }
     const search = q.Search.trim().toLocaleLowerCase()
     const notes = (await store.notes(ctx)).filter(e => !empty(e.note.document))

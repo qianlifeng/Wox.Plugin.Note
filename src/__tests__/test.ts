@@ -44,6 +44,7 @@ function host() {
     OnSettingChanged: jest.fn(),
     OnDeepLink: jest.fn(),
     OnMRURestore: jest.fn(),
+    RegisterResultAction: jest.fn(async () => ({ Success: true })),
     RegisterPluginTool: async (_: Context, o: Parameters<StorageAPI["RegisterPluginTool"]>[1]) => {
       tools.set(o.Tool.Name, o.Handler)
       return {}
@@ -59,6 +60,48 @@ function host() {
   } as unknown as StorageAPI
   return { rows, api, tools, windows, saveFile, update, close, hide, show, command, setOptions }
 }
+test("captures matched subjects and selections only when invoked", async () => {
+  const { api, rows, windows } = host()
+  type Register = NonNullable<StorageAPI["RegisterResultAction"]>
+  const register = api.RegisterResultAction as jest.MockedFunction<Register>
+  const dir = await mkdtemp(join(tmpdir(), "wox-notes-capture-"))
+  api.GetDataFolder = async () => ({ Success: true, Path: dir, ErrMsg: "" })
+  try {
+    await plugin.init(ctx, { API: api, PluginDirectory: "." })
+    const { Action, Handler } = register.mock.calls[0][1]
+    expect(Action.Matcher.Types).toEqual(["text", "image", "file", "directory"])
+    const path = join(dir, "sample.txt"),
+      image = join(dir, "capture.png")
+    await writeFile(path, "file contents")
+    await writeFile(image, Buffer.from("fixture image"))
+    const source = { PluginId: "producer", Title: "Source title" }
+    await Handler(ctx, { Payload: { Type: "text", Text: "line one\nline two" }, Source: source })
+    await Handler(ctx, { Payload: { Type: "file", Path: path, Title: "Explicit Heading" }, Source: source })
+    await Handler(ctx, { Payload: { Type: "image", Path: image }, Source: { PluginId: "producer", Title: "Image (1200x800)" } })
+    for (const selection of [
+      { Type: "text" as const, Text: "selection", FilePaths: [] },
+      { Type: "file" as const, Text: "", FilePaths: [path] }
+    ]) {
+      const result = await plugin.query(ctx, { Type: "selection", Selection: selection } as Query)
+      if (Array.isArray(result)) throw Error("Expected query response")
+      expect(result.Results).toHaveLength(1)
+      const action = result.Results[0].Actions![0]
+      if (!("Action" in action) || !action.Action) throw Error("Missing save action")
+      await action.Action(ctx, { ResultId: "", ResultActionId: "", ContextData: {} })
+    }
+    const notes = [...rows].filter(([key]) => key.startsWith("note:"))
+    expect(notes).toHaveLength(5)
+    expect(windows.length).toBeGreaterThan(0)
+    const serializedNotes = notes.map(([, value]) => value).join(" ")
+    expect(serializedNotes).toContain("file contents")
+    expect(serializedNotes).toContain("Explicit Heading")
+    expect(serializedNotes).not.toContain("Source title")
+    expect(serializedNotes).not.toContain("Image (1200x800)")
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 test("opens original rich records and persists the native close snapshot", async () => {
   const { rows, api, tools, windows } = host()
   const entry = draft(fromMarkdown("# 旧笔记\n\n| A | B |\n|---|---|\n| a | b |"))

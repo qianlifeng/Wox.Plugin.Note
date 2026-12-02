@@ -8,7 +8,19 @@ import type { Document } from "./document"
 export const pluginID = "4d8b0a4e-1fd5-4d96-9c51-6d64793683fa"
 export const noteLink = (id: string) => "wox://plugin/" + pluginID + "?action=open&id=" + encodeURIComponent(id)
 type Edit = { Key: string; Value?: string; Delete?: boolean; ExpectedValue?: string; ExpectMissing?: boolean; IsLocal?: boolean }
+// Keep older hosts usable until the SDK exposing result actions is published.
+export type NoteActionSubject = {
+  Payload: { Type: "text" | "image" | "file" | "directory"; Text?: string; Path?: string; URL?: string; Title?: string }
+  Source: { PluginId: string; Title: string }
+}
 export interface StorageAPI extends PublicAPI {
+  RegisterResultAction?(
+    ctx: Context,
+    option: {
+      Action: { Id: string; Name: string; Icon: { ImageType: "relative"; ImageData: string }; Matcher: { Types: string[] } }
+      Handler: (ctx: Context, subject: NoteActionSubject) => Promise<void>
+    }
+  ): Promise<{ Success: boolean; ErrMsg?: string }>
   MatchStrings(ctx: Context, option: { Query: string; Candidates: string[] }): Promise<{ Matches: { Matched: boolean; Score: number }[] }>
   ListSettings(
     ctx: Context,
