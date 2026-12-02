@@ -1,6 +1,6 @@
 .PHONY: help init check-init check-dev-deps install reinstall clean lint format build test package dev sync-skills
 
-PLUGIN_NAME := {{.Name}}
+PLUGIN_NAME := note
 
 DIST_DIR := dist
 SRC_DIR := src

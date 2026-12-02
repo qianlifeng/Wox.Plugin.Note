@@ -1,5 +1,5 @@
 {
-  "version": "0.0.9",
+  "version": "1.0.0",
   "engines": {
     "node": ">=20"
   },
@@ -21,6 +21,7 @@
     "typescript-eslint": "^8.45.0"
   },
   "dependencies": {
-    "@wox-launcher/wox-plugin": "0.0.149"
+    "@wox-launcher/wox-plugin": "0.0.149",
+    "marked": "12.0.2"
   }
 }
