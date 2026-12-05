@@ -6,11 +6,14 @@
   "Author": "Wox Launcher",
   "Version": "1.0.0",
   "MinWoxVersion": "2.5.2",
-  "Runtime": "nodejs",
+  "Runtime": "wasm",
   "Website": "https://github.com/Wox-launcher/Wox.Plugin.Note",
-  "Entry": "index.js",
+  "Entry": "plugin.wasm",
   "Icon": "relative:images/app.svg",
   "SupportedOS": ["windows", "linux", "darwin"],
+  "Permissions": {
+    "Capabilities": ["window", "clipboard", "open_url"]
+  },
   "Features": [
     {
       "Name": "querySelection"
@@ -36,6 +39,106 @@
     {
       "Command": "search",
       "Description": "i18n:plugin_notes_command_search"
+    }
+  ],
+  "PluginTools": [
+    {
+      "Name": "create_note",
+      "Description": "i18n:plugin_notes_tool_create_note",
+      "Handler": "create_note",
+      "InputSchema": {
+        "type": "object",
+        "properties": {
+          "title": { "type": "string" },
+          "text": { "type": "string" },
+          "path": { "type": "string" }
+        },
+        "anyOf": [{ "required": ["text"] }, { "required": ["path"] }]
+      },
+      "OutputSchema": {
+        "type": "object",
+        "properties": { "noteId": { "type": "string" } },
+        "required": ["noteId"]
+      }
+    },
+    {
+      "Name": "open_note",
+      "Description": "i18n:plugin_notes_tool_open_note",
+      "Handler": "open_note",
+      "Annotations": { "RequiresUI": true },
+      "InputSchema": {
+        "type": "object",
+        "properties": { "noteId": { "type": "string" } },
+        "required": ["noteId"]
+      },
+      "OutputSchema": { "type": "object", "properties": {} }
+    },
+    {
+      "Name": "preview_note_imports",
+      "Description": "i18n:plugin_notes_tool_preview_imports",
+      "Handler": "preview_note_imports",
+      "Annotations": { "ReadOnly": true, "Idempotent": true },
+      "InputSchema": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "maxItems": 512,
+            "items": {
+              "type": "object",
+              "properties": {
+                "fingerprint": { "type": "string" },
+                "titleHash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+                "bodyHash": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+              },
+              "required": ["fingerprint", "titleHash", "bodyHash"]
+            }
+          }
+        },
+        "required": ["items"]
+      },
+      "OutputSchema": {
+        "type": "object",
+        "properties": {
+          "statuses": {
+            "type": "array",
+            "items": { "type": "string", "enum": ["new", "exists", "conflict"] }
+          }
+        },
+        "required": ["statuses"]
+      }
+    },
+    {
+      "Name": "import_note",
+      "Description": "i18n:plugin_notes_tool_create_note",
+      "Handler": "import_note",
+      "Annotations": { "Idempotent": true },
+      "InputSchema": {
+        "type": "object",
+        "properties": {
+          "source": { "type": "string" },
+          "sourceId": { "type": "string" },
+          "fingerprint": { "type": "string" },
+          "title": { "type": "string" },
+          "body": { "type": "string" },
+          "document": { "type": "object" }
+        }
+      },
+      "OutputSchema": {
+        "type": "object",
+        "properties": { "status": { "type": "string" } },
+        "required": ["status"]
+      }
+    }
+  ],
+  "ResultActions": [
+    {
+      "Id": "save_to_notes",
+      "Type": "execute",
+      "Name": "i18n:plugin_notes_action_save",
+      "Icon": { "ImageType": "relative", "ImageData": "images/app.svg" },
+      "Matcher": { "Types": ["text", "image", "file", "directory"] },
+      "Handler": "save_to_notes"
     }
   ],
   "I18n": {

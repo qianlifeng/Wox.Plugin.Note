@@ -1,9 +1,7 @@
 # Generated directories:
-.nyc_output/
-coverage/
 dist/
-node_modules/
-__pycache__/
+target/
+plugin.wasm
 .idea/
 .DS_Store
 *.wox
