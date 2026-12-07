@@ -12,7 +12,7 @@
   "Icon": "relative:images/app.svg",
   "SupportedOS": ["windows", "linux", "darwin"],
   "Permissions": {
-    "Capabilities": ["window", "clipboard", "open_url"]
+    "Capabilities": ["window", "clipboard_write", "open_url"]
   },
   "Features": [
     {
