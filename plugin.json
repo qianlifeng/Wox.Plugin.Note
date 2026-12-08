@@ -19,12 +19,6 @@
       "Name": "querySelection"
     },
     {
-      "Name": "mru",
-      "Params": {
-        "HashBy": "identityKey"
-      }
-    },
-    {
       "Name": "deepLink"
     },
     {

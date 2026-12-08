@@ -12,8 +12,9 @@ use std::collections::HashMap;
 use wox_plugin::{
     export_wox_plugin, Context, CopyParams, InitParams, InvokePluginToolHandlerOption,
     InvokePluginToolHandlerResult, ListDataFilesOption, PluginResult, PluginToolError, Query,
-    QueryResponse, QueryResult, QueryType, RefreshQueryParam, ResultActionContext, StatPathOption,
-    WoxApi, WoxImage, WoxPlugin, WoxPreview, WoxPreviewType,
+    QueryResponse, QueryResult, QueryResultRestore, QueryType, RefreshQueryParam,
+    RestoreQueryResultRequest, ResultActionContext, StatPathOption, WoxApi, WoxImage, WoxPlugin,
+    WoxPreview, WoxPreviewType,
 };
 
 use crate::document::{empty, from_input, markdown, title};
@@ -107,14 +108,16 @@ fn fresh_entry(ctx: &Context, api: &WoxApi, id: &str) -> Result<Entry, String> {
 }
 
 fn new_row(ctx: &Context, api: &WoxApi) -> QueryResult {
+    let ctx_data = HashMap::from([("noteId".to_string(), "new".to_string())]);
     let action = api
         .action(ctx, i18n("action_new"), |c, a, _| {
             let _ = open_note_window(c, a, draft(None), OpenAction::None, ExportFormat::Md);
         })
-        .with_context_data(HashMap::from([("noteId".to_string(), "new".to_string())]));
+        .with_context_data(ctx_data.clone());
     QueryResult::new(i18n("new"))
         .with_id("notes:new")
         .with_identity_key("note:new")
+        .with_restore(QueryResultRestore::new().with_data(ctx_data))
         .with_subtitle(i18n("new_subtitle"))
         .with_icon(icon())
         .with_score(1_000_000)
@@ -209,7 +212,7 @@ fn note_row(ctx: &Context, api: &WoxApi, entry: &Entry, attachments_root: &str) 
                 let _ = open_note_window(c, a, e, OpenAction::Delete, ExportFormat::Md);
             }
         })
-        .with_context_data(ctx_data);
+        .with_context_data(ctx_data.clone());
     actions.push(del_act);
 
     let doc_title = title(&n.document);
@@ -220,6 +223,7 @@ fn note_row(ctx: &Context, api: &WoxApi, entry: &Entry, attachments_root: &str) 
     })
     .with_id(id.clone())
     .with_identity_key(format!("note:{}", id))
+    .with_restore(QueryResultRestore::new().with_data(ctx_data))
     .with_subtitle(format_timestamp_ms(n.updated_at))
     .with_icon(icon())
     .with_score(n.pinned_at.unwrap_or(n.updated_at))
@@ -296,25 +300,41 @@ impl WoxPlugin for NotePlugin {
             }),
         );
 
-        api.on_mru_restore(ctx, |c, a, mru| {
-            let id = mru.context_data.get("noteId").map(|s| s.as_str()).unwrap_or("");
-            if id == "new" {
-                return Some(new_row(c, a));
-            }
-            let (entry, attachments_root) = with_state(|state| {
-                (
-                    state.store.get(c, a, id),
-                    state.store.attachments_root.clone(),
-                )
-            });
-            let entry = entry?;
-            let mut row = note_row(c, a, &entry, &attachments_root);
-            row.group.clear();
-            row.group_score = 0;
-            Some(row)
-        });
-
         Ok(())
+    }
+
+    fn restore_query_result(
+        &mut self,
+        ctx: &Context,
+        api: &WoxApi,
+        request: RestoreQueryResultRequest,
+    ) -> PluginResult<Option<QueryResult>> {
+        let id = request
+            .data
+            .get("noteId")
+            .map(|s| s.as_str())
+            .filter(|s| !s.is_empty())
+            .or_else(|| request.identity_key.strip_prefix("note:"))
+            .unwrap_or("");
+        if id.is_empty() {
+            return Ok(None);
+        }
+        if id == "new" {
+            return Ok(Some(new_row(ctx, api)));
+        }
+        let (entry, attachments_root) = with_state(|state| {
+            (
+                state.store.get(ctx, api, id),
+                state.store.attachments_root.clone(),
+            )
+        });
+        let Some(entry) = entry else {
+            return Ok(None);
+        };
+        let mut row = note_row(ctx, api, &entry, &attachments_root);
+        row.group.clear();
+        row.group_score = 0;
+        Ok(Some(row))
     }
 
     fn on_manifest_tool(
@@ -526,6 +546,8 @@ impl WoxPlugin for NotePlugin {
             let mut empty_row = new_row(ctx, api);
             empty_row.title = i18n("no_results");
             empty_row.sub_title = i18n("no_results_subtitle");
+            empty_row.identity_key.clear();
+            empty_row.restore = None;
             results.push(empty_row);
         }
         Ok(QueryResponse::from_results(results))
