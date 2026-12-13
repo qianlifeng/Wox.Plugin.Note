@@ -4,16 +4,18 @@ mod organization;
 mod sidebar;
 mod storage;
 mod util;
+mod widget;
 mod windows;
 
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use wox_plugin::{
-    export_wox_plugin, Context, CopyParams, InitParams, InvokePluginToolHandlerOption,
-    InvokePluginToolHandlerResult, ListDataFilesOption, PluginResult, PluginToolError, Query,
-    QueryResponse, QueryResult, QueryResultRestore, QueryType, RefreshQueryParam,
-    RestoreQueryResultRequest, ResultActionContext, StatPathOption, WoxApi, WoxImage, WoxPlugin,
+    export_wox_plugin, Context, CopyParams, GetWidgetSnapshotsOption, GetWidgetSnapshotsResult,
+    InitParams, InvokePluginToolHandlerOption, InvokePluginToolHandlerResult, ListDataFilesOption,
+    PluginResult, PluginToolError, Query, QueryResponse, QueryResult, QueryResultRestore,
+    QueryType, RefreshQueryParam, RestoreQueryResultRequest, ResultActionContext,
+    RunWidgetActionOption, RunWidgetActionResult, StatPathOption, WoxApi, WoxImage, WoxPlugin,
     WoxPreview, WoxPreviewType,
 };
 
@@ -551,6 +553,24 @@ impl WoxPlugin for NotePlugin {
             results.push(empty_row);
         }
         Ok(QueryResponse::from_results(results))
+    }
+
+    fn get_widget_snapshots(
+        &mut self,
+        ctx: &Context,
+        api: &WoxApi,
+        option: GetWidgetSnapshotsOption,
+    ) -> PluginResult<GetWidgetSnapshotsResult> {
+        widget::snapshots(ctx, api, option)
+    }
+
+    fn run_widget_action(
+        &mut self,
+        ctx: &Context,
+        api: &WoxApi,
+        option: RunWidgetActionOption,
+    ) -> PluginResult<RunWidgetActionResult> {
+        widget::widget_action(ctx, api, option)
     }
 }
 

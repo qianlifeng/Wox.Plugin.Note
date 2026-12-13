@@ -4,7 +4,7 @@
   "Name": "i18n:plugin_notes_plugin_name",
   "Description": "i18n:plugin_notes_plugin_description",
   "Author": "Wox Launcher",
-  "Version": "1.0.0",
+  "Version": "1.1.0",
   "MinWoxVersion": "2.5.2",
   "Runtime": "wasm",
   "Website": "https://github.com/Wox-launcher/Wox.Plugin.Note",
@@ -33,6 +33,30 @@
     {
       "Command": "search",
       "Description": "i18n:plugin_notes_command_search"
+    }
+  ],
+  "Widgets": [
+    {
+      "Id": "recent-notes",
+      "Name": "i18n:plugin_notes_widget_name",
+      "Description": "i18n:plugin_notes_widget_description",
+      "Template": "list",
+      "Title": "i18n:plugin_notes_widget_name",
+      "TitleIcon": "relative:images/app.svg",
+      "SettingDefinitions": [
+        {
+          "Type": "select",
+          "Value": {
+            "Key": "filter",
+            "Label": "i18n:plugin_notes_widget_filter",
+            "DefaultValue": "all",
+            "Options": [
+              { "Label": "i18n:plugin_notes_widget_filter_all", "Value": "all" },
+              { "Label": "i18n:plugin_notes_widget_filter_pinned", "Value": "pinned" }
+            ]
+          }
+        }
+      ]
     }
   ],
   "PluginTools": [
@@ -193,7 +217,16 @@
       "note_toggle_groups": "Expand or collapse all groups",
       "note_menu": "More actions",
       "note_view_markdown": "View Markdown source",
-      "note_view_rich": "View rich text"
+      "note_view_rich": "View rich text",
+      "plugin_notes_widget_name": "Recent Notes",
+      "plugin_notes_widget_description": "Show recent or favorite notes with quick access",
+      "plugin_notes_widget_filter": "Show",
+      "plugin_notes_widget_filter_all": "All notes",
+      "plugin_notes_widget_filter_pinned": "Favorites only",
+      "plugin_notes_widget_empty": "No notes yet",
+      "plugin_notes_widget_empty_pinned": "No favorite notes",
+      "plugin_notes_widget_empty_subtitle": "Create a new note to get started",
+      "plugin_notes_widget_open_note": "Open {title}"
     },
     "zh_CN": {
       "plugin_notes_plugin_name": "笔记",
@@ -252,7 +285,16 @@
       "note_toggle_groups": "展开或折叠所有分组",
       "note_menu": "更多操作",
       "note_view_markdown": "查看 Markdown 源码",
-      "note_view_rich": "查看富文本"
+      "note_view_rich": "查看富文本",
+      "plugin_notes_widget_name": "最近笔记",
+      "plugin_notes_widget_description": "显示最近或收藏的笔记并一键打开",
+      "plugin_notes_widget_filter": "显示范围",
+      "plugin_notes_widget_filter_all": "全部笔记",
+      "plugin_notes_widget_filter_pinned": "仅收藏",
+      "plugin_notes_widget_empty": "暂无笔记",
+      "plugin_notes_widget_empty_pinned": "暂无收藏笔记",
+      "plugin_notes_widget_empty_subtitle": "新建一篇笔记开始记录",
+      "plugin_notes_widget_open_note": "打开 {title}"
     }
   }
 }
