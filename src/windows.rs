@@ -2,17 +2,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use wox_plugin::{
-    Context, CopyParams, CreateWindowOption, EnsureDataFileOption, LogLevel, OpenUrlOption,
-    SetSettingEdit, ShowToastMsgOption, SyncDataFileOption, WindowAnchor, WindowBounds,
-    WindowCloseOption, WindowContent, WindowContentCommandOption, WindowContentUpdateOption,
-    WindowEvent, WindowEventType, WindowHideOption, WindowOptions, WindowPresentation,
-    WindowSaveFileOption, WindowSetOptionsOption, WindowShowOption, WoxApi,
+    Context, CopyParams, CreateWindowOption, EnsureDataFileOption, LogLevel, OpenDataFileOption,
+    OpenUrlOption, SetSettingEdit, ShowToastMsgOption, SyncDataFileOption, WindowAnchor,
+    WindowBounds, WindowCloseOption, WindowContent, WindowContentCommandOption,
+    WindowContentUpdateOption, WindowEvent, WindowEventType, WindowHideOption, WindowOptions,
+    WindowPresentation, WindowSaveFileOption, WindowSetOptionsOption, WindowShowOption, WoxApi,
 };
 
 use crate::document::{empty, export_text, html, markdown, title, Document};
 use crate::organization::{drop_row, DropPosition};
 use crate::sidebar::sidebar_rows;
-use crate::storage::{draft, group_path, note_link, Entry, Store};
+use crate::storage::{collect_attachment_ids, draft, group_path, note_link, Entry, Store};
 use crate::util::path_to_file_url;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -236,6 +236,14 @@ impl NoteWindows {
             .collect()
     }
 
+    pub fn protected_attachment_ids(&self) -> HashSet<String> {
+        self.open_windows
+            .values()
+            .filter(|w| !w.deleted)
+            .flat_map(|w| w.session_attachments.iter().cloned())
+            .collect()
+    }
+
     pub fn find_note_id_by_window_id(&self, window_id: &str) -> Option<String> {
         self.open_windows
             .iter()
@@ -323,7 +331,11 @@ impl NoteWindows {
         store: &mut Store,
         key: &str,
     ) -> Result<(), String> {
-        if !(key.starts_with("note:") || key.starts_with("group:") || key.starts_with("placement:")) {
+        if !(key.starts_with("note:")
+            || key.starts_with("group:")
+            || key.starts_with("placement:")
+            || key.starts_with("__wox_blob_file:"))
+        {
             return Ok(());
         }
         let ids: Vec<String> = self.open_windows.keys().cloned().collect();
@@ -419,12 +431,14 @@ struct NoteWindow {
     creating_group: bool,
     selected_group: String,
     draft_parent: String,
+    session_attachments: HashSet<String>,
     labels: HashMap<String, String>,
 }
 
 impl NoteWindow {
     fn new(entry: Entry, recovery: Option<Document>) -> Self {
         let editor_key = entry.note.id.clone();
+        let session_attachments = collect_attachment_ids(&entry.note.document);
         Self {
             window_id: String::new(),
             entry,
@@ -464,8 +478,13 @@ impl NoteWindow {
             creating_group: false,
             selected_group: String::new(),
             draft_parent: String::new(),
+            session_attachments,
             labels: HashMap::new(),
         }
+    }
+
+    fn record_session_attachments(&mut self, doc: &Document) {
+        self.session_attachments.extend(collect_attachment_ids(doc));
     }
 
     fn unsaved_documents(&self) -> Vec<Document> {
@@ -594,6 +613,8 @@ impl NoteWindow {
             "note_confirm_delete_group",
             "note_close",
             "note_save_error",
+            "note_attachment_missing",
+            "note_attachment_open_error",
         ];
         for k in keys {
             self.labels.insert(k.to_string(), api.get_translation(ctx, k));
@@ -1324,6 +1345,7 @@ impl NoteWindow {
             "onLinkPress": handler_ref("link"),
             "onAttachmentAdd": handler_ref("attachmentAdd"),
             "onAttachmentMissing": handler_ref("attachmentMissing"),
+            "onAttachmentPress": handler_ref("attachmentPress"),
             "style": { "flex": 1 },
         });
         if include_document {
@@ -1472,8 +1494,15 @@ impl NoteWindow {
         let old_title = title(&self.entry.note.document);
         let old_id = self.entry.note.id.clone();
         let conflict_label = self.label("note_conflict").to_string();
+        self.session_attachments
+            .extend(collect_attachment_ids(&self.entry.note.document));
+        self.record_session_attachments(&document);
         let open_docs = owner.open_documents();
-        store.save(
+        let mut protected = owner.protected_attachment_ids();
+        if !closing {
+            protected.extend(self.session_attachments.iter().cloned());
+        }
+        store.save_with_protected(
             ctx,
             api,
             &mut self.entry,
@@ -1481,6 +1510,7 @@ impl NoteWindow {
             &conflict_label,
             closing,
             &open_docs,
+            &protected,
         )?;
         self.recovery = None;
 
@@ -1603,6 +1633,14 @@ impl NoteWindow {
                         let _ = api.ensure_data_file(
                             ctx,
                             EnsureDataFileOption::new(format!("attachments/{}", img.id)),
+                        );
+                    }
+                }
+                if let Some(file) = &b.file {
+                    if !file.id.is_empty() {
+                        let _ = api.ensure_data_file(
+                            ctx,
+                            EnsureDataFileOption::new(format!("attachments/{}", file.id)),
                         );
                     }
                 }
@@ -1741,6 +1779,8 @@ impl NoteWindow {
                             self.editor_key = format!("{}/revision/{}", id, self.revision);
                         }
                         self.entry = next_entry;
+                        self.session_attachments
+                            .extend(collect_attachment_ids(&self.entry.note.document));
                     }
                     changed = true;
                 }
@@ -1803,11 +1843,33 @@ impl NoteWindow {
                         )?;
                     }
                     let open_docs = owner.open_documents();
-                    store.clean_attachments(ctx, api, &self.entry.note.document, None, &open_docs);
+                    let mut candidates = collect_attachment_ids(&self.entry.note.document);
+                    candidates.extend(self.session_attachments.iter().cloned());
+                    let protected = owner.protected_attachment_ids();
+                    store.clean_attachments_from_ids(
+                        ctx,
+                        api,
+                        &candidates,
+                        None,
+                        &open_docs,
+                        &protected,
+                    );
                 } else if let Some(doc) = unsaved {
                     if !self.deleted {
                         self.save(ctx, api, store, platform, doc, true, owner)?;
                     }
+                }
+                if !self.remote_delete && !self.deleted {
+                    let open_docs = owner.open_documents();
+                    let protected = owner.protected_attachment_ids();
+                    store.clean_attachments_from_ids(
+                        ctx,
+                        api,
+                        &self.session_attachments,
+                        Some(&self.entry.note.document),
+                        &open_docs,
+                        &protected,
+                    );
                 }
                 if !self.deleted && self.entry.raw.is_some() {
                     if let Some(b) = data.as_ref().and_then(|d| d.bounds.as_ref()) {
@@ -1984,6 +2046,16 @@ impl NoteWindow {
                 .and_then(|v| v.get("path"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
+            if let Some(att_id) = path.strip_prefix("attachments/").filter(|s| !s.is_empty()) {
+                self.session_attachments.insert(att_id.to_string());
+            } else if let Some(att_id) = args
+                .first()
+                .and_then(|v| v.get("id"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+            {
+                self.session_attachments.insert(att_id.to_string());
+            }
             if !path.is_empty() {
                 let res = api.sync_data_file(ctx, SyncDataFileOption::new(path));
                 if !res.success && !res.err_msg.is_empty() {
@@ -2017,6 +2089,52 @@ impl NoteWindow {
             }
             return Ok(());
         }
+        if id == "attachmentPress" {
+            let path = args
+                .first()
+                .and_then(|v| v.get("path"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let action = args
+                .first()
+                .and_then(|v| v.get("action"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("open");
+            if path.is_empty() {
+                return Ok(());
+            }
+            let ensured = api.ensure_data_file(ctx, EnsureDataFileOption::new(path));
+            if ensured.success && ensured.found {
+                let opened = api.open_data_file(
+                    ctx,
+                    OpenDataFileOption::new(path).with_reveal(action == "reveal"),
+                );
+                if !opened.success {
+                    let detail = if opened.err_msg.is_empty() {
+                        self.label("note_attachment_open_error").to_string()
+                    } else {
+                        format!("{}: {}", self.label("note_attachment_open_error"), opened.err_msg)
+                    };
+                    api.log(ctx, LogLevel::Warning, &detail);
+                    api.show_toast_msg(ctx, ShowToastMsgOption::new(detail));
+                }
+                return self.render(ctx, api, store, platform);
+            }
+            if !ensured.success {
+                let detail = if ensured.err_msg.is_empty() {
+                    self.label("note_attachment_open_error").to_string()
+                } else {
+                    format!("{}: {}", self.label("note_attachment_open_error"), ensured.err_msg)
+                };
+                api.log(ctx, LogLevel::Warning, &detail);
+                api.show_toast_msg(ctx, ShowToastMsgOption::new(detail));
+            } else {
+                let msg = self.label("note_attachment_missing").to_string();
+                api.log(ctx, LogLevel::Warning, &format!("{}: {}", msg, path));
+                api.show_toast_msg(ctx, ShowToastMsgOption::new(msg));
+            }
+            return Ok(());
+        }
 
         self.flush(ctx, api, store, platform, owner)?;
 
@@ -2031,7 +2149,16 @@ impl NoteWindow {
                     }
                     DeleteKind::Note if target.id == self.entry.note.id => {
                         let open_docs = owner.open_documents();
-                        store.remove(ctx, api, &mut self.entry, &open_docs)?;
+                        let protected = owner.protected_attachment_ids();
+                        store.remove_with_protected(ctx, api, &mut self.entry, &open_docs, &protected)?;
+                        store.clean_attachments_from_ids(
+                            ctx,
+                            api,
+                            &self.session_attachments,
+                            None,
+                            &open_docs,
+                            &protected,
+                        );
                         self.deleted = true;
                         let _ = api.window_close(ctx, &self.window_id, WindowCloseOption {});
                         self.closed = true;
@@ -2040,7 +2167,9 @@ impl NoteWindow {
                     DeleteKind::Note => {
                         if let Some(mut other) = store.get(ctx, api, &target.id) {
                             let open_docs = owner.open_documents();
-                            store.remove(ctx, api, &mut other, &open_docs)?;
+                            let mut protected = owner.protected_attachment_ids();
+                            protected.extend(self.session_attachments.iter().cloned());
+                            store.remove_with_protected(ctx, api, &mut other, &open_docs, &protected)?;
                         }
                     }
                 }
@@ -2514,6 +2643,17 @@ impl NoteWindow {
             self.editor_key = old_key;
             return Err(err);
         }
+        let open_docs = owner.open_documents();
+        let protected = owner.protected_attachment_ids();
+        store.clean_attachments_from_ids(
+            ctx,
+            api,
+            &self.session_attachments,
+            Some(&old_entry.note.document),
+            &open_docs,
+            &protected,
+        );
+        self.session_attachments = collect_attachment_ids(&self.entry.note.document);
         self.pending = None;
         self.previous_editor = None;
         self.parent = parent.to_string();

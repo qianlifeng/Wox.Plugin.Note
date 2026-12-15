@@ -736,4 +736,34 @@ mod tests {
         let _ = Cell::default();
         let _ = Span::default();
     }
+
+    #[test]
+    fn file_attachment_block_round_trips_and_exports() {
+        let doc = from_markdown("[report.pdf](notes-file:abc123.pdf?size=4096)");
+        assert_eq!(doc.blocks.len(), 1);
+        assert_eq!(doc.blocks[0].block_type, "file");
+        assert_eq!(
+            doc.blocks[0].file,
+            Some(crate::document::AttachmentFile {
+                id: "abc123.pdf".to_string(),
+                file_name: Some("report.pdf".to_string()),
+                size: Some(4096),
+            })
+        );
+        assert!(!empty(&doc));
+        assert_eq!(plain(&doc), "report.pdf");
+        assert_eq!(crate::document::export_text(&doc), "report.pdf");
+        assert_eq!(
+            markdown(&doc, None),
+            "[report.pdf](notes-file:abc123.pdf?size=4096)"
+        );
+        assert_eq!(
+            markdown(&doc, Some(&|id| format!("file:///tmp/{}", id))),
+            "[report.pdf](file:///tmp/abc123.pdf)"
+        );
+        let rendered = html(&doc, Some(&|id| format!("file:///tmp/{}", id)));
+        assert!(rendered.contains("data-notes-file=\"abc123.pdf\""));
+        assert!(rendered.contains("data-notes-file-size=\"4096\""));
+        assert!(rendered.contains("href=\"file:///tmp/abc123.pdf\""));
+    }
 }

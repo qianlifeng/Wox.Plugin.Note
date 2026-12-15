@@ -58,6 +58,18 @@ pub struct Table {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AttachmentFile {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+}
+
+const MAX_IMPORTED_FILE_BYTES: u64 = 10 * 1024 * 1024;
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Block {
     pub id: String,
     #[serde(rename = "type")]
@@ -72,6 +84,8 @@ pub struct Block {
     pub indent: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image: Option<Picture>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<AttachmentFile>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub table: Option<Table>,
 }
@@ -316,6 +330,32 @@ fn parse_image_token(trimmed: &str) -> Option<(String, String)> {
     }
 }
 
+fn parse_file_token(trimmed: &str) -> Option<(String, String, Option<u64>)> {
+    if !trimmed.starts_with('[') || trimmed.starts_with("![") || !trimmed.ends_with(')') {
+        return None;
+    }
+    let sep = trimmed.find("](")?;
+    let label = trimmed[1..sep].to_string();
+    let href = &trimmed[sep + 2..trimmed.len() - 1];
+    let rest = href.strip_prefix("notes-file:")?;
+    let (id_raw, query) = match rest.split_once('?') {
+        Some((id_part, q)) => (id_part, Some(q)),
+        None => (rest, None),
+    };
+    let id = id_raw.trim();
+    if id.is_empty() || id == "." || id == ".." || id.contains(['\\', '/', ':']) {
+        return None;
+    }
+    let size = query.and_then(|q| {
+        q.split('&')
+            .filter_map(|kv| kv.split_once('='))
+            .find(|(k, _)| *k == "size")
+            .and_then(|(_, v)| v.parse::<u64>().ok())
+            .filter(|&n| n > 0)
+    });
+    Some((label, id.to_string(), size))
+}
+
 fn parse_table_row(line: &str) -> Vec<String> {
     let mut s = line.trim();
     if s.starts_with('|') {
@@ -500,6 +540,19 @@ pub fn from_markdown(source: &str) -> Document {
             continue;
         }
 
+        // File attachment line
+        if let Some((name, id, size)) = parse_file_token(trimmed) {
+            let mut b = make_block("file");
+            b.file = Some(AttachmentFile {
+                id,
+                file_name: if name.is_empty() { None } else { Some(name) },
+                size,
+            });
+            blocks.push(b);
+            i += 1;
+            continue;
+        }
+
         // Paragraph
         let cell = parse_inline(trimmed);
         let mut b = make_block("paragraph");
@@ -536,6 +589,8 @@ pub fn plain(doc: &Document) -> String {
                     .join("\n")
             } else if let Some(img) = &b.image {
                 img.file_name.clone().unwrap_or_default()
+            } else if let Some(file) = &b.file {
+                file.file_name.clone().unwrap_or_else(|| file.id.clone())
             } else {
                 b.text.clone().unwrap_or_default()
             }
@@ -556,6 +611,7 @@ pub fn title(doc: &Document) -> String {
 pub fn empty(doc: &Document) -> bool {
     !doc.blocks.iter().any(|b| {
         b.image.is_some()
+            || b.file.is_some()
             || b.table.is_some()
             || b.block_type == "divider"
             || b.text.as_deref().is_some_and(|t| !t.trim().is_empty())
@@ -596,6 +652,12 @@ pub fn export_text(doc: &Document) -> String {
             "image" => {
                 if let Some(img) = &b.image {
                     lines.push(img.file_name.clone().unwrap_or_else(|| img.id.clone()));
+                }
+                continue;
+            }
+            "file" => {
+                if let Some(file) = &b.file {
+                    lines.push(file.file_name.clone().unwrap_or_else(|| file.id.clone()));
                 }
                 continue;
             }
@@ -761,6 +823,17 @@ fn image_url(image: &Picture, attachment: Option<&dyn Fn(&str) -> String>) -> St
     }
 }
 
+fn file_url(file: &AttachmentFile, attachment: Option<&dyn Fn(&str) -> String>) -> String {
+    let id = &file.id;
+    if id.is_empty() || id == "." || id == ".." || id.contains(['\\', '/', ':']) {
+        return String::new();
+    }
+    match attachment {
+        Some(f) => f(id),
+        None => format!("notes-file:{}", id),
+    }
+}
+
 pub fn markdown(doc: &Document, attachment: Option<&dyn Fn(&str) -> String>) -> String {
     let mut counters = [1usize; 3];
     let mut lines: Vec<String> = Vec::new();
@@ -881,6 +954,27 @@ fn markdown_block(
                 .replace(']', "");
             format!("![{}]({})", alt, src)
         }
+        "file" => {
+            let Some(file) = &b.file else {
+                return String::new();
+            };
+            let mut url = file_url(file, attachment);
+            if url.is_empty() {
+                return String::new();
+            }
+            if attachment.is_none() {
+                if let Some(size) = file.size.filter(|&s| s > 0) {
+                    url.push_str(&format!("?size={}", size));
+                }
+            }
+            let src = url.replace(')', "%29");
+            let label = file
+                .file_name
+                .as_deref()
+                .unwrap_or(&file.id)
+                .replace(']', "");
+            format!("[{}]({})", label, src)
+        }
         "table" => {
             let rows = b.table.as_ref().map(|t| t.rows.as_slice()).unwrap_or(&[]);
             let mut lines: Vec<String> = rows
@@ -1000,6 +1094,26 @@ pub fn html(doc: &Document, attachment: Option<&dyn Fn(&str) -> String>) -> Stri
                     lines.push(format!("<img {}>", attrs.join(" ")));
                 }
             }
+        } else if b.block_type == "file" {
+            if let Some(file) = &b.file {
+                let src = file_url(file, attachment);
+                if !src.is_empty() {
+                    let label = file.file_name.as_deref().unwrap_or(&file.id);
+                    let mut attrs = vec![
+                        "class=\"notes-file\"".to_string(),
+                        format!("data-notes-file=\"{}\"", escape_html(&file.id)),
+                    ];
+                    if let Some(size) = file.size.filter(|&s| s > 0) {
+                        attrs.push(format!("data-notes-file-size=\"{}\"", size));
+                    }
+                    attrs.push(format!("href=\"{}\"", escape_html(&src)));
+                    lines.push(format!(
+                        "<p><a {}>{}</a></p>",
+                        attrs.join(" "),
+                        escape_html(label)
+                    ));
+                }
+            }
         } else {
             let tag = match b.block_type.as_str() {
                 "heading1" => "h1",
@@ -1086,6 +1200,43 @@ pub fn from_input(
             ..Default::default()
         });
         blocks.push(img_block);
+        blocks.push(make_block("paragraph"));
+        return Ok(Document { version: 1, blocks });
+    }
+    if !info.is_dir && info.size > 0 && (info.size as u64) <= MAX_IMPORTED_FILE_BYTES {
+        let clean_ext = if !ext_lower.is_empty()
+            && ext_lower.len() <= 12
+            && ext_lower.bytes().all(|b| b.is_ascii_alphanumeric())
+        {
+            ext_lower.as_str()
+        } else {
+            ""
+        };
+        let id = if clean_ext.is_empty() {
+            new_uuid()
+        } else {
+            format!("{}.{}", new_uuid(), clean_ext)
+        };
+        let dest = format!("attachments/{}", id);
+        let copied = api.copy_file_to_data(
+            ctx,
+            CopyFileToDataOption::new(path, dest).with_sync(true),
+        );
+        if !copied.success {
+            return Err(copied.err_msg);
+        }
+        let mut blocks = Vec::new();
+        if name != filename {
+            blocks.extend(header);
+        }
+        blocks.push(make_block("paragraph"));
+        let mut file_block = make_block("file");
+        file_block.file = Some(AttachmentFile {
+            id,
+            file_name: Some(filename.to_string()),
+            size: Some(copied.size.max(0) as u64),
+        });
+        blocks.push(file_block);
         blocks.push(make_block("paragraph"));
         return Ok(Document { version: 1, blocks });
     }

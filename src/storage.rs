@@ -101,6 +101,26 @@ pub struct Store {
     tree_epoch: u64,
 }
 
+pub fn collect_attachment_ids(doc: &Document) -> HashSet<String> {
+    doc.blocks
+        .iter()
+        .filter_map(|b| {
+            if let Some(img) = b
+                .image
+                .as_ref()
+                .filter(|img| !img.id.is_empty() && img.url.is_none())
+            {
+                return Some(img.id.clone());
+            }
+            b.file
+                .as_ref()
+                .filter(|file| !file.id.is_empty())
+                .map(|file| file.id.clone())
+        })
+        .filter(|id| id != "." && id != ".." && !id.contains(['\\', '/', ':', '\0']))
+        .collect()
+}
+
 impl Store {
     pub fn new(attachments_root: String) -> Self {
         Self {
@@ -177,26 +197,32 @@ impl Store {
         next: Option<&Document>,
         open_documents: &[Document],
     ) {
-        let collect_ids = |doc: &Document| -> Vec<String> {
-            doc.blocks
-                .iter()
-                .filter_map(|b| {
-                    b.image
-                        .as_ref()
-                        .filter(|img| !img.id.is_empty() && img.url.is_none())
-                        .map(|img| img.id.clone())
-                })
-                .collect()
-        };
+        let candidate_ids = collect_attachment_ids(previous);
+        let empty = HashSet::new();
+        self.clean_attachments_from_ids(ctx, api, &candidate_ids, next, open_documents, &empty);
+    }
 
-        let mut removed: HashSet<String> = collect_ids(previous)
-            .into_iter()
-            .filter(|id| id != "." && id != ".." && !id.contains(['\\', '/', ':', '\0']))
+    pub fn clean_attachments_from_ids(
+        &self,
+        ctx: &Context,
+        api: &WoxApi,
+        candidate_ids: &HashSet<String>,
+        keep: Option<&Document>,
+        open_documents: &[Document],
+        protected_ids: &HashSet<String>,
+    ) {
+        let mut removed: HashSet<String> = candidate_ids
+            .iter()
+            .filter(|id| *id != "." && *id != ".." && !id.contains(['\\', '/', ':', '\0']))
+            .cloned()
             .collect();
-        if let Some(next_doc) = next {
-            for id in collect_ids(next_doc) {
+        if let Some(keep_doc) = keep {
+            for id in collect_attachment_ids(keep_doc) {
                 removed.remove(&id);
             }
+        }
+        for id in protected_ids {
+            removed.remove(id);
         }
         if removed.is_empty() {
             return;
@@ -205,12 +231,12 @@ impl Store {
         match self.rows::<Note, _>(ctx, api, "note:", |n| Some(n.id.clone())) {
             Ok(records) => {
                 for r in records {
-                    for id in collect_ids(&r.value.document) {
+                    for id in collect_attachment_ids(&r.value.document) {
                         removed.remove(&id);
                     }
                 }
                 for doc in open_documents {
-                    for id in collect_ids(doc) {
+                    for id in collect_attachment_ids(doc) {
                         removed.remove(&id);
                     }
                 }
@@ -339,6 +365,7 @@ impl Store {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn save(
         &mut self,
         ctx: &Context,
@@ -349,9 +376,34 @@ impl Store {
         closing: bool,
         open_documents: &[Document],
     ) -> Result<(), String> {
+        let empty_set = HashSet::new();
+        self.save_with_protected(
+            ctx,
+            api,
+            entry,
+            document,
+            conflict_label,
+            closing,
+            open_documents,
+            &empty_set,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_with_protected(
+        &mut self,
+        ctx: &Context,
+        api: &WoxApi,
+        entry: &mut Entry,
+        document: Document,
+        conflict_label: &str,
+        closing: bool,
+        open_documents: &[Document],
+        protected_attachments: &HashSet<String>,
+    ) -> Result<(), String> {
         if empty(&document) {
             if closing && entry.raw.is_some() {
-                self.remove(ctx, api, entry, open_documents)?;
+                self.remove_with_protected(ctx, api, entry, open_documents, protected_attachments)?;
             }
             return Ok(());
         }
@@ -391,7 +443,15 @@ impl Store {
                         self.invalidate(Some(&format!("note:{}", note.id)));
                         entry.note = note;
                         entry.raw = Some(raw);
-                        self.clean_attachments(ctx, api, &previous, Some(&document), open_documents);
+                        let candidate_ids = collect_attachment_ids(&previous);
+                        self.clean_attachments_from_ids(
+                            ctx,
+                            api,
+                            &candidate_ids,
+                            Some(&document),
+                            open_documents,
+                            protected_attachments,
+                        );
                         return Ok(());
                     }
                     if retry.conflict_key.is_empty() {
@@ -441,7 +501,15 @@ impl Store {
         self.invalidate(Some(&format!("note:{}", note.id)));
         entry.note = note;
         entry.raw = Some(raw);
-        self.clean_attachments(ctx, api, &previous, Some(&document), open_documents);
+        let candidate_ids = collect_attachment_ids(&previous);
+        self.clean_attachments_from_ids(
+            ctx,
+            api,
+            &candidate_ids,
+            Some(&document),
+            open_documents,
+            protected_attachments,
+        );
         Ok(())
     }
 
@@ -452,6 +520,18 @@ impl Store {
         entry: &mut Entry,
         open_documents: &[Document],
     ) -> Result<(), String> {
+        let empty_set = HashSet::new();
+        self.remove_with_protected(ctx, api, entry, open_documents, &empty_set)
+    }
+
+    pub fn remove_with_protected(
+        &mut self,
+        ctx: &Context,
+        api: &WoxApi,
+        entry: &mut Entry,
+        open_documents: &[Document],
+        protected_attachments: &HashSet<String>,
+    ) -> Result<(), String> {
         let Some(raw) = entry.raw.clone() else {
             return Ok(());
         };
@@ -461,7 +541,15 @@ impl Store {
         ];
         self.apply(ctx, api, edits)?;
         entry.raw = None;
-        self.clean_attachments(ctx, api, &entry.note.document, None, open_documents);
+        let candidate_ids = collect_attachment_ids(&entry.note.document);
+        self.clean_attachments_from_ids(
+            ctx,
+            api,
+            &candidate_ids,
+            None,
+            open_documents,
+            protected_attachments,
+        );
         Ok(())
     }
 
