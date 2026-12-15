@@ -2,11 +2,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use wox_plugin::{
-    Context, CopyParams, CreateWindowOption, LogLevel, OpenUrlOption, SetSettingEdit,
-    ShowToastMsgOption, WindowAnchor, WindowBounds, WindowCloseOption, WindowContent,
-    WindowContentCommandOption, WindowContentUpdateOption, WindowEvent, WindowEventType,
-    WindowHideOption, WindowOptions, WindowPresentation, WindowSaveFileOption,
-    WindowSetOptionsOption, WindowShowOption, WoxApi,
+    Context, CopyParams, CreateWindowOption, EnsureDataFileOption, LogLevel, OpenUrlOption,
+    SetSettingEdit, ShowToastMsgOption, SyncDataFileOption, WindowAnchor, WindowBounds,
+    WindowCloseOption, WindowContent, WindowContentCommandOption, WindowContentUpdateOption,
+    WindowEvent, WindowEventType, WindowHideOption, WindowOptions, WindowPresentation,
+    WindowSaveFileOption, WindowSetOptionsOption, WindowShowOption, WoxApi,
 };
 
 use crate::document::{empty, export_text, html, markdown, title, Document};
@@ -1322,6 +1322,8 @@ impl NoteWindow {
             "changeDebounce": 200,
             "onChange": handler_ref("edit"),
             "onLinkPress": handler_ref("link"),
+            "onAttachmentAdd": handler_ref("attachmentAdd"),
+            "onAttachmentMissing": handler_ref("attachmentMissing"),
             "style": { "flex": 1 },
         });
         if include_document {
@@ -1594,6 +1596,18 @@ impl NoteWindow {
         owner: &NoteWindows,
     ) -> Result<(), String> {
         self.flush(ctx, api, store, "", owner)?;
+        if matches!(format, ExportFormat::Html | ExportFormat::Md) {
+            for b in &self.entry.note.document.blocks {
+                if let Some(img) = &b.image {
+                    if img.url.is_none() && !img.id.is_empty() {
+                        let _ = api.ensure_data_file(
+                            ctx,
+                            EnsureDataFileOption::new(format!("attachments/{}", img.id)),
+                        );
+                    }
+                }
+            }
+        }
         let doc = &self.entry.note.document;
         let raw_title = title(doc);
         let base_name = if raw_title.is_empty() {
@@ -1687,6 +1701,20 @@ impl NoteWindow {
                         None => self.deletion = None,
                         Some(n) => self.request_deletion(target.kind, target.id, n),
                     }
+                    changed = true;
+                }
+            }
+        }
+
+        if let Some(rel_path) = key.strip_prefix("__wox_blob_file:") {
+            let referenced = self.entry.note.document.blocks.iter().any(|b| {
+                b.image.as_ref().is_some_and(|img| {
+                    img.url.is_none() && !img.id.is_empty() && format!("attachments/{}", img.id) == rel_path
+                })
+            });
+            if referenced {
+                let res = api.ensure_data_file(ctx, EnsureDataFileOption::new(rel_path));
+                if res.success && res.found {
                     changed = true;
                 }
             }
@@ -1947,6 +1975,45 @@ impl NoteWindow {
                     serde_json::from_value(doc_val.clone()).map_err(|e| e.to_string())?;
                 self.pending = Some(doc);
                 self.flush(ctx, api, store, platform, owner)?;
+            }
+            return Ok(());
+        }
+        if id == "attachmentAdd" {
+            let path = args
+                .first()
+                .and_then(|v| v.get("path"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if !path.is_empty() {
+                let res = api.sync_data_file(ctx, SyncDataFileOption::new(path));
+                if !res.success && !res.err_msg.is_empty() {
+                    api.log(
+                        ctx,
+                        LogLevel::Warning,
+                        &format!("Failed to sync note attachment {}: {}", path, res.err_msg),
+                    );
+                }
+            }
+            return Ok(());
+        }
+        if id == "attachmentMissing" {
+            let path = args
+                .first()
+                .and_then(|v| v.get("path"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if !path.is_empty() {
+                let res = api.ensure_data_file(ctx, EnsureDataFileOption::new(path));
+                if res.success && res.found {
+                    return self.render(ctx, api, store, platform);
+                }
+                if !res.success && !res.err_msg.is_empty() {
+                    api.log(
+                        ctx,
+                        LogLevel::Warning,
+                        &format!("Failed to ensure note attachment {}: {}", path, res.err_msg),
+                    );
+                }
             }
             return Ok(());
         }

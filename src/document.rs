@@ -1067,7 +1067,10 @@ pub fn from_input(
     if !info.is_dir && is_image_ext(&ext_lower) {
         let id = format!("{}.{}", new_uuid(), ext_lower);
         let dest = format!("attachments/{}", id);
-        let copied = api.copy_file_to_data(ctx, CopyFileToDataOption::new(path, dest));
+        let copied = api.copy_file_to_data(
+            ctx,
+            CopyFileToDataOption::new(path, dest).with_sync(true),
+        );
         if !copied.success {
             return Err(copied.err_msg);
         }
